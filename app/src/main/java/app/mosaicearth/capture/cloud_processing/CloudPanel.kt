@@ -29,6 +29,9 @@ import app.mosaicearth.capture.projects.CaptureMedia
 import app.mosaicearth.capture.projects.MediaKind
 import app.mosaicearth.capture.projects.Project
 import app.mosaicearth.capture.quality.Quality
+import app.mosaicearth.capture.rtk.RtkAltitudeMode
+import app.mosaicearth.capture.rtk.RtkCameraPose
+import app.mosaicearth.capture.rtk.RtkFixQuality
 import app.mosaicearth.capture.ui.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -36,6 +39,84 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
 import java.util.UUID
+
+internal data class CloudRtkPayload(
+    val rtkGeo: JSONArray,
+    val verticalCrs: String?,
+    val rtkFixCount: Int,
+    val rtkAnyCount: Int,
+)
+
+internal fun buildCloudRtkPayload(
+    photos: List<CaptureMedia>,
+    readSidecar: (CaptureMedia) -> RtkCameraPose? = { null },
+): CloudRtkPayload? {
+    val entries = JSONArray()
+    var hasAnyRtk = false
+    var rtkFixCount = 0
+    var rtkAnyCount = 0
+    var allEllipsoidal: Boolean? = null
+
+    for (media in photos) {
+        val pose = readSidecar(media)
+        val lat = pose?.cameraLatitude ?: media.gpsLatitude
+        val lon = pose?.cameraLongitude ?: media.gpsLongitude
+        val alt = pose?.cameraAltitudeM ?: media.gpsAltitude
+        if (lat == null || lon == null || alt == null) continue
+        if (!lat.isFinite() || !lon.isFinite() || !alt.isFinite()) continue
+        if (lat !in -90.0..90.0 || lon !in -180.0..180.0 || alt !in -500.0..12000.0) continue
+
+        val fixCode = pose?.fixQuality?.nmeaCode ?: media.rtkFixQuality
+        if (pose != null || media.rtkFixQuality != null) {
+            hasAnyRtk = true
+        }
+        if (fixCode == RtkFixQuality.RTK_FIX.nmeaCode) rtkFixCount++
+        if (fixCode == RtkFixQuality.RTK_FIX.nmeaCode || fixCode == RtkFixQuality.RTK_FLOAT.nmeaCode) {
+            rtkAnyCount++
+        }
+
+        allEllipsoidal = when {
+            pose == null -> false
+            allEllipsoidal == false -> false
+            else -> pose.altitudeMode == RtkAltitudeMode.ELLIPSOIDAL
+        }
+
+        val effectiveFix = fixCode ?: RtkFixQuality.SINGLE.nmeaCode
+        val horzAcc = (pose?.horzAccuracyM ?: media.gpsHorizontalAccuracy)
+            ?.takeIf { it.isFinite() && it > 0.0 && it <= 500.0 }
+            ?: when (effectiveFix) {
+                RtkFixQuality.RTK_FIX.nmeaCode -> 0.02
+                RtkFixQuality.RTK_FLOAT.nmeaCode -> 0.25
+                else -> 2.5
+            }
+        val vertAcc = (pose?.vertAccuracyM ?: media.gpsVerticalAccuracy)
+            ?.takeIf { it.isFinite() && it > 0.0 && it <= 500.0 }
+            ?: when (effectiveFix) {
+                RtkFixQuality.RTK_FIX.nmeaCode -> 0.04
+                RtkFixQuality.RTK_FLOAT.nmeaCode -> 0.40
+                else -> 4.0
+            }
+
+        entries.put(
+            JSONObject()
+                .put("id", media.id)
+                .put("lat", lat)
+                .put("lon", lon)
+                .put("alt", alt)
+                .put("horzAcc", horzAcc)
+                .put("vertAcc", vertAcc)
+                .put("fixQuality", effectiveFix)
+        )
+    }
+
+    if (!hasAnyRtk || entries.length() < 3) return null
+    return CloudRtkPayload(
+        rtkGeo = entries,
+        verticalCrs = if (allEllipsoidal == true) RtkAltitudeMode.ELLIPSOIDAL.crsTag else null,
+        rtkFixCount = rtkFixCount,
+        rtkAnyCount = rtkAnyCount,
+    )
+}
 
 private data class Prepared(
     val quote: CloudQuote,
@@ -45,6 +126,9 @@ private data class Prepared(
     val options: JSONObject,
     val bytes: Long,
     val count: Int,
+    val rtkFixCount: Int = 0,
+    val rtkGeoCount: Int = 0,
+    val verticalCrs: String? = null,
 )
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -289,6 +373,10 @@ fun CloudPanel(
                 val bytes = photos.sumOf(CaptureMedia::bytes)
                 val mibStr = String.format(Locale.US, "%.1f MiB", bytes / (1024.0 * 1024.0))
                 val blurred = photos.count { (it.sharpness ?: 0.0) < Quality.LOW_SHARPNESS }
+                val rtkFixPhotos = photos.count { it.rtkFixQuality == RtkFixQuality.RTK_FIX.nmeaCode }
+                val rtkAnyPhotos = photos.count {
+                    it.rtkFixQuality == RtkFixQuality.RTK_FIX.nmeaCode || it.rtkFixQuality == RtkFixQuality.RTK_FLOAT.nmeaCode
+                }
 
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     MosaicMetricPill(
@@ -308,6 +396,20 @@ fun CloudPanel(
                         value = if (blurred == 0) "Òptima" else "$blurred baixes",
                         accent = if (blurred == 0) MosaicColors.Emerald else MosaicColors.Amber,
                         modifier = Modifier.weight(1f),
+                    )
+                }
+
+                if (rtkAnyPhotos > 0) {
+                    val isFix = rtkFixPhotos > 0
+                    MosaicBadge(
+                        text = if (photos.size >= 3) {
+                            "RTK FIX · $rtkFixPhotos/${photos.size} · geo.txt automàtic"
+                        } else {
+                            "RTK FIX · $rtkFixPhotos/${photos.size}"
+                        },
+                        color = if (isFix) MosaicColors.Emerald else MosaicColors.Amber,
+                        containerColor = if (isFix) MosaicColors.EmeraldContainer else MosaicColors.Amber.copy(alpha = 0.14f),
+                        icon = Icons.Default.SatelliteAlt,
                     )
                 }
 
@@ -339,10 +441,29 @@ fun CloudPanel(
                             }
                         }
                         state.run(app) {
+                            val rtkPayload = buildCloudRtkPayload(photos) { media ->
+                                val f = app.storage.rtkSidecarFile(media)
+                                if (f.isFile) runCatching { RtkCameraPose.fromJson(JSONObject(f.readText())) }.getOrNull() else null
+                            }
+                            if (rtkPayload != null) {
+                                jobOpts.put("rtkGeo", rtkPayload.rtkGeo)
+                                rtkPayload.verticalCrs?.let { jobOpts.put("verticalCrs", it) }
+                            }
                             val manifest = makeManifest(photos, app.storage::file)
                             val quote = api.quote(session, preset.id, manifest, targetId)
                             withContext(Dispatchers.Main) {
-                                prepared = Prepared(quote, project, manifest, targetId, jobOpts, bytes, photos.size)
+                                prepared = Prepared(
+                                    quote = quote,
+                                    project = project,
+                                    manifest = manifest,
+                                    target = targetId,
+                                    options = jobOpts,
+                                    bytes = bytes,
+                                    count = photos.size,
+                                    rtkFixCount = rtkPayload?.rtkFixCount ?: 0,
+                                    rtkGeoCount = rtkPayload?.rtkGeo?.length() ?: 0,
+                                    verticalCrs = rtkPayload?.verticalCrs,
+                                )
                             }
                         }
                     }
@@ -362,6 +483,27 @@ fun CloudPanel(
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         MosaicBadge(text = q.engine)
+                        if (request.rtkGeoCount >= 3) {
+                            MosaicBadge(
+                                text = if (request.rtkFixCount > 0) {
+                                    "RTK FIX (${request.rtkFixCount}) · geo.txt inclòs"
+                                } else {
+                                    "RTK (${request.rtkGeoCount}) · geo.txt inclòs"
+                                },
+                                color = MosaicColors.Emerald,
+                                containerColor = MosaicColors.EmeraldContainer,
+                                icon = Icons.Default.SatelliteAlt,
+                            )
+                            Text(
+                                text = if (request.verticalCrs == RtkAltitudeMode.ELLIPSOIDAL.crsTag) {
+                                    "S’adjuntaran automàticament les coordenades RTK i sigmes al núvol mitjançant geo.txt (${request.verticalCrs})."
+                                } else {
+                                    "S’adjuntaran automàticament les coordenades RTK i sigmes al núvol mitjançant geo.txt."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MosaicColors.TextSecondary,
+                            )
+                        }
                         Text(
                             text = "${request.count} imatges · ${String.format(Locale.US, "%.1f MiB", request.bytes / (1024.0 * 1024.0))}",
                             style = MaterialTheme.typography.bodyMedium,

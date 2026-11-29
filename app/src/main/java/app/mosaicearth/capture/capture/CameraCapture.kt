@@ -4,13 +4,23 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CaptureRequest
 import android.location.Location
 import android.location.LocationManager
 import android.os.SystemClock
 import android.view.KeyEvent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.OptIn as AndroidXOptIn
+import androidx.camera.camera2.interop.Camera2CameraInfo
+import androidx.camera.camera2.interop.Camera2Interop
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
+import androidx.camera.core.Camera
+import androidx.camera.core.CameraFilter
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
@@ -70,22 +80,34 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.mosaicearth.capture.projects.MediaKind
+import app.mosaicearth.capture.rtk.LeverArmMath
+import app.mosaicearth.capture.rtk.RtkCameraPose
+import app.mosaicearth.capture.rtk.RtkConfigDialog
+import app.mosaicearth.capture.rtk.RtkFix
+import app.mosaicearth.capture.rtk.RtkFixQuality
+import app.mosaicearth.capture.rtk.RtkManager
+import app.mosaicearth.capture.rtk.rtkFixColor
 import app.mosaicearth.capture.ui.MosaicBadge
 import app.mosaicearth.capture.ui.MosaicCard
 import app.mosaicearth.capture.ui.MosaicColors
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.roundToInt
 
 enum class CaptureDriveMode(val shortLabel: String) {
     AUTO_OVERLAP("Auto · Solap."),
-    MANUAL_FAST("Manual ràpid"),
-    INTERVAL("Cada 1,5 s"),
-    VIDEO_3DGS("Vídeo 3DGS"),
+    RTK_DISTANCE("Auto · RTK"),
+    MANUAL_FAST("Manual"),
+    INTERVAL("1,5 s"),
+    VIDEO_3DGS("Vídeo"),
 }
 
 /**
@@ -244,8 +266,10 @@ fun FullScreenCameraScreen(
     pass: Int,
     totalPhotos: Int,
     initialDriveMode: CaptureDriveMode,
+    rtk: RtkManager,
     pending: (MediaKind) -> File,
-    saveSilent: (File, MediaKind, Long, Int) -> Unit,
+    pendingVideoTrack: () -> File,
+    saveSilent: (File, MediaKind, Long, Int, RtkCameraPose?, File?) -> Unit,
     onPassChange: (Int) -> Unit,
     onOpenReview: () -> Unit,
     onClose: () -> Unit,
@@ -255,6 +279,16 @@ fun FullScreenCameraScreen(
     val lifecycle = LocalLifecycleOwner.current
     val haptic = LocalHapticFeedback.current
     val focusRequester = remember { FocusRequester() }
+    val camScope = rememberCoroutineScope()
+    val rtkState by rtk.state.collectAsStateWithLifecycle()
+
+    DisposableEffect(rtk) {
+        rtk.acquireOrientation()
+        onDispose {
+            rtk.stopVideoTrack()
+            rtk.releaseOrientation()
+        }
+    }
 
     var granted by remember {
         mutableStateOf(
@@ -321,6 +355,11 @@ fun FullScreenCameraScreen(
     var showGrid by rememberSaveable { mutableStateOf(true) }
     var showGhost by rememberSaveable { mutableStateOf(false) }
     var autoArmed by rememberSaveable { mutableStateOf(false) }
+    var focusLocked by rememberSaveable { mutableStateOf(false) }
+    var showRtkDialog by rememberSaveable { mutableStateOf(false) }
+    val backLenses = remember(context) { enumerateBackLenses(context) }
+    var selectedCameraId by rememberSaveable { mutableStateOf(backLenses.firstOrNull()?.cameraId) }
+    var lastRtkShotFix by remember { mutableStateOf<RtkFix?>(null) }
 
     // Disarm continuous modes whenever user switches driveMode
     LaunchedEffect(driveMode) {
@@ -390,7 +429,13 @@ fun FullScreenCameraScreen(
             val curSession = session
             if (curSession != null && mediaKind == MediaKind.PHOTO && shutterInFlight.compareAndSet(false, true)) {
                 val nowElapsed = SystemClock.elapsedRealtime()
+                val shotWallMs = System.currentTimeMillis()
+                val quatSnap = rtk.currentQuaternion()
+                val rtkFixSnap = rtkState.latestFix
                 lastShotRealtimeMs = nowElapsed
+                if (rtkFixSnap != null) {
+                    lastRtkShotFix = rtkFixSnap
+                }
 
                 // Immediately lock the live frame as the new overlap reference (0 ms latency!)
                 latestLiveFrameRef.get()?.let { liveSnap ->
@@ -414,13 +459,15 @@ fun FullScreenCameraScreen(
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
 
                 val temp = pending(MediaKind.PHOTO)
-                val capturedAt = System.currentTimeMillis()
                 val currentPass = pass
                 runCatching {
                     curSession.photo(temp, recentDeviceLocation(context)) { ok ->
                         shutterInFlight.set(false)
                         if (ok) {
-                            saveSilent(temp, MediaKind.PHOTO, capturedAt, currentPass)
+                            camScope.launch(Dispatchers.IO) {
+                                val pose = rtk.samplePoseAt(nowElapsed, shotWallMs, quatSnap)
+                                saveSilent(temp, MediaKind.PHOTO, shotWallMs, currentPass, pose, null)
+                            }
                         } else {
                             temp.delete()
                             reportError("No s’ha pogut desar la captura.")
@@ -437,12 +484,13 @@ fun FullScreenCameraScreen(
     val latestTriggerPhoto by rememberUpdatedState(triggerPhoto)
 
     // Bind CameraX Preview + Low-Latency ImageCapture + Real-Time YUV Overlap Analyzer
-    DisposableEffect(lifecycle, mediaKind, previewView) {
+    DisposableEffect(lifecycle, mediaKind, previewView, selectedCameraId) {
         val providerFuture = ProcessCameraProvider.getInstance(context)
         var active = true
         var bound: CameraSession? = null
         session = null
         cameraError = null
+        focusLocked = false
         providerFuture.addListener({
             if (!active) return@addListener
             var prevFrame: LumaFrame? = null
@@ -454,6 +502,7 @@ fun FullScreenCameraScreen(
                     lifecycle = lifecycle,
                     view = previewView,
                     mode = mediaKind,
+                    selectedCameraId = selectedCameraId,
                     analysisExecutor = analysisExecutor,
                     onFrame = { proxy ->
                         try {
@@ -489,13 +538,14 @@ fun FullScreenCameraScreen(
 
         onDispose {
             active = false
+            rtk.stopVideoTrack()
             recording?.stop()
             bound?.close()
         }
     }
 
-    // Smart Auto-Overlap & Intervalometer Driver Loop
-    LaunchedEffect(autoArmed, driveMode, overlapReading, session) {
+    // Smart Auto-Overlap, RTK Distance & Intervalometer Driver Loop
+    LaunchedEffect(autoArmed, driveMode, overlapReading, rtkState.latestFix, session) {
         if (!autoArmed || session == null || mediaKind != MediaKind.PHOTO) return@LaunchedEffect
         val nowElapsed = SystemClock.elapsedRealtime()
         when (driveMode) {
@@ -505,6 +555,28 @@ fun FullScreenCameraScreen(
                     // Brief stability confirmation so we shoot crisp frames
                     delay(90)
                     if (autoArmed && overlapReading.shouldAutoShoot && !shutterInFlight.get()) {
+                        latestTriggerPhoto()
+                    }
+                }
+            }
+            CaptureDriveMode.RTK_DISTANCE -> {
+                val fix = rtkState.latestFix
+                if (fix != null &&
+                    rtkState.isLive &&
+                    (!rtkState.settings.requireFixForAuto || fix.fixQuality.isRtkFixed) &&
+                    nowElapsed - lastShotRealtimeMs >= 420L &&
+                    !shutterInFlight.get()
+                ) {
+                    val prev = lastRtkShotFix
+                    val moved = if (prev == null) {
+                        Double.POSITIVE_INFINITY
+                    } else {
+                        LeverArmMath.distance3dMeters(
+                            prev.latitude, prev.longitude, prev.ellipsoidalAltM,
+                            fix.latitude, fix.longitude, fix.ellipsoidalAltM,
+                        )
+                    }
+                    if (moved >= rtkState.settings.distanceStepM && overlapReading.zone != OverlapZone.BLURRY) {
                         latestTriggerPhoto()
                     }
                 }
@@ -680,11 +752,72 @@ fun FullScreenCameraScreen(
                     )
                 }
 
-                // Pass + GPS + Ghost + Grid quick pills
+                // RTK + Pass + Lens + AF Lock + Ghost + Grid quick pills
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    val rtkFix = rtkState.latestFix
+                    val rtkColor = rtkFixColor(rtkState)
+                    val rtkLabel = if (rtkState.isLive && rtkFix != null) {
+                        val cm = rtkFix.horizontalAccuracyM * 100.0
+                        val accStr = if (cm < 10.0) String.format(Locale.US, "±%.1fcm", cm)
+                        else if (rtkFix.horizontalAccuracyM < 1.0) String.format(Locale.US, "±%.0fcm", cm)
+                        else String.format(Locale.US, "±%.1fm", rtkFix.horizontalAccuracyM)
+                        "${rtkFix.fixQuality.shortLabel} $accStr"
+                    } else {
+                        "RTK Off"
+                    }
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(Color(0xD90E1711))
+                            .border(1.dp, rtkColor.copy(alpha = 0.65f), CircleShape)
+                            .clickable { showRtkDialog = true }
+                            .padding(horizontal = 9.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(rtkColor)
+                        )
+                        Text(
+                            text = rtkLabel,
+                            color = rtkColor,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                        )
+                    }
+
+                    if (backLenses.size > 1) {
+                        val curLens = backLenses.firstOrNull { it.cameraId == selectedCameraId } ?: backLenses.first()
+                        Row(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(Color(0xD90E1711))
+                                .border(1.dp, MosaicColors.BorderSubtle, CircleShape)
+                                .clickable(enabled = recording == null && !stoppingVideo) {
+                                    val curIdx = backLenses.indexOfFirst { it.cameraId == curLens.cameraId }
+                                    val next = backLenses[(curIdx + 1) % backLenses.size]
+                                    selectedCameraId = next.cameraId
+                                }
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = curLens.label,
+                                color = MosaicColors.TextPrimary,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+
                     Row(
                         modifier = Modifier
                             .clip(CircleShape)
@@ -696,38 +829,53 @@ fun FullScreenCameraScreen(
                                 ghostBitmap = null
                                 overlapReading = OverlapReading(null, OverlapZone.FIRST_SHOT)
                             }
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                            .padding(horizontal = 9.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
                         Text(
                             text = "P$pass",
                             color = MosaicColors.Lime,
-                            fontSize = 11.5.sp,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.ExtraBold,
                         )
                         Icon(
                             imageVector = Icons.Default.Add,
                             contentDescription = "Nova passada",
                             tint = MosaicColors.Lime,
-                            modifier = Modifier.size(13.dp),
+                            modifier = Modifier.size(12.dp),
                         )
                     }
 
                     HudIconToggle(
-                        active = gpsGranted,
-                        activeColor = MosaicColors.Emerald,
-                        inactiveColor = MosaicColors.Amber,
-                        icon = if (gpsGranted) Icons.Default.MyLocation else Icons.Default.LocationOff,
-                        contentDescription = "GPS EXIF",
+                        active = focusLocked,
+                        activeColor = MosaicColors.Lime,
+                        inactiveColor = MosaicColors.TextSecondary,
+                        icon = if (focusLocked) Icons.Default.Lock else Icons.Default.LockOpen,
+                        contentDescription = "Bloqueig enfocament AF",
                         onClick = {
-                            if (!gpsGranted) {
-                                gpsPermission.launch(
-                                    arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
-                                )
-                            }
+                            val next = !focusLocked
+                            focusLocked = next
+                            session?.setFocusLocked(next, previewView)
                         }
                     )
+
+                    if (!rtkState.isLive) {
+                        HudIconToggle(
+                            active = gpsGranted,
+                            activeColor = MosaicColors.Emerald,
+                            inactiveColor = MosaicColors.Amber,
+                            icon = if (gpsGranted) Icons.Default.MyLocation else Icons.Default.LocationOff,
+                            contentDescription = "GPS EXIF",
+                            onClick = {
+                                if (!gpsGranted) {
+                                    gpsPermission.launch(
+                                        arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+                                    )
+                                }
+                            }
+                        )
+                    }
 
                     if (mediaKind == MediaKind.PHOTO) {
                         HudIconToggle(
@@ -751,13 +899,21 @@ fun FullScreenCameraScreen(
                 }
             }
 
-            // Live Overlap Semaphore Banner (Photo modes) or REC Banner (Video mode)
+            // Live Overlap / RTK Distance Banner (Photo modes) or REC Banner (Video mode)
             if (mediaKind == MediaKind.PHOTO) {
-                OverlapHudBanner(
-                    reading = overlapReading,
-                    autoArmed = autoArmed,
-                    driveMode = driveMode,
-                )
+                if (driveMode == CaptureDriveMode.RTK_DISTANCE) {
+                    RtkDistanceHudBanner(
+                        rtkState = rtkState,
+                        autoArmed = autoArmed,
+                        lastShotFix = lastRtkShotFix,
+                    )
+                } else {
+                    OverlapHudBanner(
+                        reading = overlapReading,
+                        autoArmed = autoArmed,
+                        driveMode = driveMode,
+                    )
+                }
             } else if (recording != null) {
                 Row(
                     modifier = Modifier
@@ -839,7 +995,7 @@ fun FullScreenCameraScreen(
                         Text(
                             text = item.shortLabel,
                             color = if (selected) MosaicColors.OnLime else MosaicColors.TextPrimary,
-                            fontSize = 11.sp,
+                            fontSize = 10.sp,
                             fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium,
                             maxLines = 1,
                             softWrap = false,
@@ -933,31 +1089,56 @@ fun FullScreenCameraScreen(
                                         latestTriggerPhoto()
                                     }
                                 }
+                                CaptureDriveMode.RTK_DISTANCE -> {
+                                    if (!rtkState.isLive) {
+                                        showRtkDialog = true
+                                    } else {
+                                        val nextState = !autoArmed
+                                        autoArmed = nextState
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        if (nextState) {
+                                            val fix = rtkState.latestFix
+                                            if (fix != null && (!rtkState.settings.requireFixForAuto || fix.fixQuality.isRtkFixed)) {
+                                                latestTriggerPhoto()
+                                            }
+                                        }
+                                    }
+                                }
                                 CaptureDriveMode.VIDEO_3DGS -> {
                                     val activeRec = recording
                                     if (activeRec != null) {
                                         stoppingVideo = true
+                                        rtk.stopVideoTrack()
                                         activeRec.stop()
                                     } else {
                                         val temp = pending(MediaKind.VIDEO)
+                                        val tempTrack = if (rtkState.isLive) pendingVideoTrack() else null
                                         val startedAt = System.currentTimeMillis()
+                                        val startElapsed = SystemClock.elapsedRealtime()
                                         val currentPass = pass
                                         recordStartMs = startedAt
+                                        if (tempTrack != null) {
+                                            rtk.startVideoTrack(tempTrack, startElapsed)
+                                        }
                                         runCatching {
                                             recording = curSession.video(temp, recentDeviceLocation(context)) { ok ->
                                                 stoppingVideo = false
                                                 recording = null
+                                                rtk.stopVideoTrack()
                                                 if (ok) {
-                                                    saveSilent(temp, MediaKind.VIDEO, startedAt, currentPass)
+                                                    saveSilent(temp, MediaKind.VIDEO, startedAt, currentPass, null, tempTrack)
                                                 } else {
                                                     temp.delete()
+                                                    tempTrack?.delete()
                                                     reportError("No s’ha pogut desar el vídeo.")
                                                 }
                                             }
                                         }.onFailure {
                                             stoppingVideo = false
                                             recording = null
+                                            rtk.stopVideoTrack()
                                             temp.delete()
+                                            tempTrack?.delete()
                                         }
                                     }
                                 }
@@ -982,6 +1163,7 @@ fun FullScreenCameraScreen(
                             imageVector = when {
                                 isContinuousActive -> Icons.Default.Stop
                                 driveMode == CaptureDriveMode.AUTO_OVERLAP -> Icons.Default.AutoMode
+                                driveMode == CaptureDriveMode.RTK_DISTANCE -> Icons.Default.SettingsInputAntenna
                                 driveMode == CaptureDriveMode.INTERVAL -> Icons.Default.Timer
                                 driveMode == CaptureDriveMode.VIDEO_3DGS -> Icons.Default.Videocam
                                 else -> Icons.Default.CameraAlt
@@ -1025,6 +1207,78 @@ fun FullScreenCameraScreen(
                     )
                 }
             }
+        }
+
+        if (showRtkDialog) {
+            RtkConfigDialog(rtk = rtk, onDismiss = { showRtkDialog = false })
+        }
+    }
+}
+
+@Composable
+private fun RtkDistanceHudBanner(
+    rtkState: app.mosaicearth.capture.rtk.RtkUiState,
+    autoArmed: Boolean,
+    lastShotFix: RtkFix?,
+) {
+    val fix = rtkState.latestFix
+    val accent = rtkFixColor(rtkState)
+    val movedM = if (fix != null && lastShotFix != null) {
+        LeverArmMath.distance3dMeters(
+            lastShotFix.latitude, lastShotFix.longitude, lastShotFix.ellipsoidalAltM,
+            fix.latitude, fix.longitude, fix.ellipsoidalAltM,
+        )
+    } else 0.0
+    val stepM = rtkState.settings.distanceStepM
+
+    val headline = when {
+        !rtkState.isLive || fix == null -> "Connecta el receptor GNSS RTK (toca «RTK Off»)"
+        rtkState.settings.requireFixForAuto && !fix.fixQuality.isRtkFixed ->
+            "Esperant RTK FIX (${fix.fixQuality.shortLabel} · ±${(fix.horizontalAccuracyM * 100.0).toInt()} cm)…"
+        !autoArmed ->
+            String.format(Locale.US, "RTK FIX llest · Prem el botó (cada %.2f m)", stepM)
+        else ->
+            String.format(Locale.US, "Auto RTK · %.2f / %.2f m", movedM, stepM)
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color(0xD90B130E))
+            .border(1.dp, accent.copy(alpha = 0.65f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            modifier = Modifier.weight(1f),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(9.dp)
+                    .clip(CircleShape)
+                    .background(accent)
+            )
+            Text(
+                text = headline,
+                color = MosaicColors.TextPrimary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (autoArmed) {
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = "RTK AUTO",
+                color = MosaicColors.Lime,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.ExtraBold,
+            )
         }
     }
 }
@@ -1192,15 +1446,59 @@ private fun recentDeviceLocation(context: Context): Location? {
         .maxByOrNull(Location::getElapsedRealtimeNanos)
 }
 
+private data class BackLensOption(
+    val cameraId: String,
+    val label: String,
+    val focalMm: Float,
+)
+
+@AndroidXOptIn(ExperimentalCamera2Interop::class)
+private fun enumerateBackLenses(context: Context): List<BackLensOption> {
+    val manager = context.getSystemService(CameraManager::class.java) ?: return emptyList()
+    val found = mutableListOf<BackLensOption>()
+    for (id in manager.cameraIdList) {
+        val chars = runCatching { manager.getCameraCharacteristics(id) }.getOrNull() ?: continue
+        val facing = chars.get(CameraCharacteristics.LENS_FACING) ?: continue
+        if (facing != CameraCharacteristics.LENS_FACING_BACK) continue
+        val focal = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull() ?: continue
+        val phys = chars.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+        val eq35 = if (phys != null && phys.width > 0.5f) {
+            (focal * 36f / phys.width).roundToInt().coerceIn(10, 400)
+        } else {
+            (focal * 5f).roundToInt().coerceIn(12, 200)
+        }
+        val lbl = "${eq35}mm"
+        if (found.none { it.label == lbl }) {
+            found += BackLensOption(cameraId = id, label = lbl, focalMm = focal)
+        }
+    }
+    return found.sortedBy { it.focalMm }
+}
+
 private class CameraSession(
     private val context: Context,
     private val provider: ProcessCameraProvider,
     private val previewView: PreviewView,
+    private val camera: Camera,
     private val preview: Preview,
     private val image: ImageCapture?,
     private val analysis: ImageAnalysis?,
     private val video: VideoCapture<Recorder>?,
 ) {
+    fun setFocusLocked(locked: Boolean, view: PreviewView) {
+        runCatching {
+            if (locked) {
+                val pt = view.meteringPointFactory.createPoint(0.5f, 0.5f)
+                val action = FocusMeteringAction.Builder(pt, FocusMeteringAction.FLAG_AF)
+                    .disableAutoCancel()
+                    .build()
+                camera.cameraControl.startFocusAndMetering(action)
+            } else {
+                camera.cameraControl.cancelFocusAndMetering()
+            }
+        }
+    }
+
     fun photo(file: File, location: Location?, finish: (Boolean) -> Unit) {
         val capture = checkNotNull(image)
         previewView.display?.rotation?.let { capture.targetRotation = it }
@@ -1237,38 +1535,61 @@ private class CameraSession(
     }
 
     companion object {
+        @AndroidXOptIn(ExperimentalCamera2Interop::class)
         fun bind(
             context: Context,
             provider: ProcessCameraProvider,
             lifecycle: androidx.lifecycle.LifecycleOwner,
             view: PreviewView,
             mode: MediaKind,
+            selectedCameraId: String?,
             analysisExecutor: java.util.concurrent.Executor,
             onFrame: (androidx.camera.core.ImageProxy) -> Unit,
         ): CameraSession {
             provider.unbindAll()
-            val preview = Preview.Builder().build().also { it.surfaceProvider = view.surfaceProvider }
+            val selector = if (selectedCameraId != null) {
+                CameraSelector.Builder()
+                    .addCameraFilter(CameraFilter { infos ->
+                        infos.filter { Camera2CameraInfo.from(it).cameraId == selectedCameraId }
+                            .ifEmpty { listOfNotNull(infos.firstOrNull()) }
+                    })
+                    .build()
+            } else {
+                CameraSelector.DEFAULT_BACK_CAMERA
+            }
+
+            val previewBuilder = Preview.Builder()
+            Camera2Interop.Extender(previewBuilder).setCaptureRequestOption(
+                CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+                CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF,
+            )
+            val preview = previewBuilder.build().also { it.surfaceProvider = view.surfaceProvider }
+
             if (mode == MediaKind.PHOTO) {
-                val image = ImageCapture.Builder()
+                val imageBuilder = ImageCapture.Builder()
                     .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
                     .setJpegQuality(94)
-                    .build()
+                Camera2Interop.Extender(imageBuilder).setCaptureRequestOption(
+                    CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+                    CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF,
+                )
+                val image = imageBuilder.build()
                 val analysis = ImageAnalysis.Builder()
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
                     .build()
                     .also { it.setAnalyzer(analysisExecutor, onFrame) }
 
-                val boundWithAnalysis = runCatching {
-                    provider.bindToLifecycle(lifecycle, CameraSelector.DEFAULT_BACK_CAMERA, preview, image, analysis)
-                }.isSuccess
+                val cameraWithAnalysis = runCatching {
+                    provider.bindToLifecycle(lifecycle, selector, preview, image, analysis)
+                }.getOrNull()
 
-                return if (boundWithAnalysis) {
-                    CameraSession(context, provider, view, preview, image, analysis, null)
+                return if (cameraWithAnalysis != null) {
+                    CameraSession(context, provider, view, cameraWithAnalysis, preview, image, analysis, null)
                 } else {
                     analysis.clearAnalyzer()
-                    provider.bindToLifecycle(lifecycle, CameraSelector.DEFAULT_BACK_CAMERA, preview, image)
-                    CameraSession(context, provider, view, preview, image, null, null)
+                    val cam = provider.bindToLifecycle(lifecycle, selector, preview, image)
+                    CameraSession(context, provider, view, cam, preview, image, null, null)
                 }
             } else {
                 val video = VideoCapture.withOutput(
@@ -1276,8 +1597,8 @@ private class CameraSession(
                         .setQualitySelector(QualitySelector.fromOrderedList(listOf(Quality.FHD, Quality.HD, Quality.SD)))
                         .build()
                 )
-                provider.bindToLifecycle(lifecycle, CameraSelector.DEFAULT_BACK_CAMERA, preview, video)
-                return CameraSession(context, provider, view, preview, null, null, video)
+                val cam = provider.bindToLifecycle(lifecycle, selector, preview, video)
+                return CameraSession(context, provider, view, cam, preview, null, null, video)
             }
         }
     }

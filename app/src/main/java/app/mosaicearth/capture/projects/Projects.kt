@@ -139,6 +139,9 @@ data class CaptureMedia(
     val gpsLongitude: Double? = null,
     val gpsAltitude: Double? = null,
     val focalLength35mm: Int? = null,
+    val gpsHorizontalAccuracy: Double? = null,
+    val gpsVerticalAccuracy: Double? = null,
+    val rtkFixQuality: Int? = null,
 )
 
 @Entity(
@@ -182,6 +185,7 @@ data class ProjectCardStats(
     val photoCount: Int,
     val videoCount: Int,
     val gpsCount: Int,
+    val rtkFixCount: Int,
     val modelCount: Int,
     val coverMediaId: String?,
     val coverSourceVideoId: String?,
@@ -198,6 +202,7 @@ interface ProjectsDao {
                (SELECT COUNT(*) FROM CaptureMedia m WHERE m.projectId = p.id AND m.kind = 'PHOTO') AS photoCount,
                (SELECT COUNT(*) FROM CaptureMedia m WHERE m.projectId = p.id AND m.kind = 'VIDEO') AS videoCount,
                (SELECT COUNT(*) FROM CaptureMedia m WHERE m.projectId = p.id AND m.kind = 'PHOTO' AND m.gpsLatitude IS NOT NULL AND m.gpsLongitude IS NOT NULL) AS gpsCount,
+               (SELECT COUNT(*) FROM CaptureMedia m WHERE m.projectId = p.id AND m.kind = 'PHOTO' AND m.rtkFixQuality = 4) AS rtkFixCount,
                (SELECT COUNT(*) FROM Model md WHERE md.projectId = p.id) AS modelCount,
                (SELECT m2.id FROM CaptureMedia m2 WHERE m2.projectId = p.id AND m2.kind = 'PHOTO' ORDER BY m2.capturedAt ASC LIMIT 1) AS coverMediaId,
                (SELECT m2.sourceVideoId FROM CaptureMedia m2 WHERE m2.projectId = p.id AND m2.kind = 'PHOTO' ORDER BY m2.capturedAt ASC LIMIT 1) AS coverSourceVideoId
@@ -273,7 +278,7 @@ interface ProjectsDao {
         Model::class,
         app.mosaicearth.capture.cloud_processing.CloudJob::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = true
 )
 abstract class CaptureDatabase : RoomDatabase() {
@@ -296,6 +301,14 @@ abstract class CaptureDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE Model ADD COLUMN cloudProjectId TEXT")
 
                 db.execSQL("ALTER TABLE CloudJob ADD COLUMN checkoutUrl TEXT")
+            }
+        }
+
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE CaptureMedia ADD COLUMN gpsHorizontalAccuracy REAL")
+                db.execSQL("ALTER TABLE CaptureMedia ADD COLUMN gpsVerticalAccuracy REAL")
+                db.execSQL("ALTER TABLE CaptureMedia ADD COLUMN rtkFixQuality INTEGER")
             }
         }
     }

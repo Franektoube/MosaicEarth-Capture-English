@@ -61,6 +61,8 @@ import app.mosaicearth.capture.cloud_processing.SelectMenu
 import app.mosaicearth.capture.local_training.LocalTrainingPanel
 import app.mosaicearth.capture.projects.*
 import app.mosaicearth.capture.quality.ReviewCaptures
+import app.mosaicearth.capture.rtk.RtkConfigDialog
+import app.mosaicearth.capture.rtk.RtkStatusCard
 import app.mosaicearth.capture.ui.*
 import app.mosaicearth.capture.viewer.ModelFiles
 import app.mosaicearth.capture.viewer.ModelViewer
@@ -182,13 +184,16 @@ private fun CaptureRoot(app: CaptureApp, state: CaptureState) {
             pass = activePass,
             totalPhotos = currentStats?.photoCount ?: 0,
             initialDriveMode = camMode,
+            rtk = app.rtk,
             pending = app.storage::pending,
-            saveSilent = { file, kind, time, passIndex ->
+            pendingVideoTrack = app.storage::pendingVideoTrack,
+            saveSilent = { file, kind, time, passIndex, rtkPose, pendingTrack ->
                 app.ioScope.launch {
                     runCatching {
-                        app.storage.commit(project.id, file, kind, time, passIndex)
+                        app.storage.commit(project.id, file, kind, time, passIndex, rtkPose, pendingTrack)
                     }.onFailure { err ->
                         file.delete()
+                        pendingTrack?.delete()
                         state.message.value = err.message ?: "No s’ha pogut desar la captura."
                     }
                 }
@@ -458,13 +463,20 @@ private fun ProjectHomeCard(
                     val photos = stats?.photoCount ?: 0
                     val videos = stats?.videoCount ?: 0
                     val gps = stats?.gpsCount ?: 0
+                    val rtkFix = stats?.rtkFixCount ?: 0
                     val models = stats?.modelCount ?: 0
                     MosaicBadge(
                         text = if (videos > 0) "$photos FOTOS · $videos VÍD" else "$photos FOTOS",
                         color = MosaicColors.TextPrimary,
                         containerColor = MosaicColors.InputBg,
                     )
-                    if (gps > 0 || (project.latitude != null && project.longitude != null)) {
+                    if (rtkFix > 0) {
+                        MosaicBadge(
+                            text = "RTK $rtkFix",
+                            color = MosaicColors.Emerald,
+                            containerColor = MosaicColors.EmeraldContainer,
+                        )
+                    } else if (gps > 0 || (project.latitude != null && project.longitude != null)) {
                         MosaicBadge(
                             text = if (gps > 0) "GPS $gps" else "WGS84",
                             color = MosaicColors.Emerald,
@@ -540,6 +552,7 @@ private fun ProjectScreen(
     var page by rememberSaveable { mutableIntStateOf(0) }
     var processMode by rememberSaveable { mutableIntStateOf(0) } // 0 = Local (0 €), 1 = Cloud (Pagament/Pla)
     var details by rememberSaveable { mutableStateOf(false) }
+    var showRtkDialog by rememberSaveable { mutableStateOf(false) }
     var freeUploadModel by remember { mutableStateOf<Model?>(null) }
     var deleteModelCandidate by remember { mutableStateOf<Model?>(null) }
     val model = models.firstOrNull { it.id == selectedModel }
@@ -733,6 +746,11 @@ private fun ProjectScreen(
             val videoCount = captures.count { it.kind == MediaKind.VIDEO }
             val guideText = project.scene.steps[(pass - 1).coerceAtMost(project.scene.steps.lastIndex)]
 
+            RtkStatusCard(
+                rtk = app.rtk,
+                onOpenConfig = { showRtkDialog = true },
+            )
+
             CaptureStudioLauncher(
                 projectTitle = project.title,
                 sceneGuide = guideText,
@@ -850,6 +868,7 @@ private fun ProjectScreen(
     }
 
     if (details) ProjectDetails(app, state, project, onDismiss = { details = false })
+    if (showRtkDialog) RtkConfigDialog(rtk = app.rtk, onDismiss = { showRtkDialog = false })
 }
 
 @Composable
@@ -1440,7 +1459,7 @@ private fun ProjectDetails(app: CaptureApp, state: CaptureState, project: Projec
                 ),
                 onClick = {
                     val sample = approximate
-                    val retained = sample == null && project.locationMode in setOf("GPS_APPROXIMATE", "EXIF_GPS") &&
+                    val retained = sample == null && project.locationMode in setOf("GPS_APPROXIMATE", "EXIF_GPS", "RTK_GNSS") &&
                         project.latitude == lat && project.longitude == lon
                     val mode = when {
                         empty -> "LOCAL"

@@ -6,7 +6,7 @@
 
 **Capture in the field. Reconstruct Photogrammetry and 3D Gaussian Splats on your phone — or in MosaicEarth Cloud.**
 
-MosaicEarth Capture (`v0.4.1`) is the open-source Android mobile application and field connector for [MosaicEarth](https://mosaicearth.app). Capture overlapping photo bursts with live overlap guidance, record continuous video for 3DGS, or import drone microSD (`DCIM`) folders on site. Process **locally on your Android phone for €0** without an account, upload finished models to your private **MyEarth** storage quota at no processing fee, or send raw captures to **MosaicEarth Cloud** GPU pipelines.
+MosaicEarth Capture (`v0.4.2`) is the open-source Android mobile application and field connector for [MosaicEarth](https://mosaicearth.app). Capture overlapping photo bursts with live overlap guidance, record continuous video for 3DGS, or import drone microSD (`DCIM`) folders on site. Process **locally on your Android phone for €0** without an account, upload finished models to your private **MyEarth** storage quota at no processing fee, or send raw captures to **MosaicEarth Cloud** GPU pipelines.
 
 [Website](https://mosaicearth.app) · [Public map](https://app.mosaicearth.app/en/Map) · [Download APK (ARM64)](https://app.mosaicearth.app/api/connectors/download?target=android-capture) · [Build from source](BUILD.md) · [Release notes](RELEASE_NOTES.md)
 
@@ -14,6 +14,7 @@ MosaicEarth Capture (`v0.4.1`) is the open-source Android mobile application and
 
 | Capability | Details |
 | --- | --- |
+| **Universal External GNSS RTK & Built-in NTRIP (`cm` accuracy)** | Connect any external RTK/GNSS receiver over Bluetooth Classic SPP, Bluetooth LE GATT (Nordic UART, u-blox SPS, Microchip, HM-10), USB-C OTG Serial (CDC-ACM, CP210x, FTDI, CH340), Wi-Fi TCP (NMEA `GGA`+`GST` & Emlid/RTKLIB `LLH`), or Android Mock Location. Includes a built-in NTRIP v1/v2 client (live Sourcetable mountpoint picker + periodic VRS GGA uplink), 3D IMU Lever Arm compensation with custom saved profiles, Camera2 physical rear lens selection / EIS off / AF Lock, RTK distance auto-shutter, EXIF + XMP RTK metadata embedding, synchronized video RTK tracks, ODM `geo.txt` export, automatic Cloud `geo.txt` staging, and `tools/calibrate_lever_arm.py`. |
 | **Guided field capture & drone SD import** | Full-screen rapid burst camera with live frame-to-frame overlap assistant (`OverlapAnalyzer`), continuous video capture with frame extraction, Android Photo Picker gallery import, and full folder / drone microSD (`DCIM`) import via SAF (`OPEN_DOCUMENT_TREE`) preserving EXIF GPS coordinates. |
 | **Free on-device Photogrammetry (`€0`)** | Native C++17 + OpenCV NDK pipeline: incremental Structure-from-Motion (RootSIFT, five-point RANSAC, Schur bundle adjustment, WGS84 ENU georeferencing), rectified semi-global dense matching, colored point cloud (`.ply`), textured 3D mesh (`.glb`), Digital Surface Model (`.tif`) and GeoTIFF orthophoto (`.tif`). |
 | **Free on-device 3D Gaussian Splatting (`€0`)** | Automated SfM camera calibration exported in COLMAP `PINHOLE` layout into the isolated **Brush** Vulkan compute service (`:brush`) for GPU training on compatible phones, with Surfel `.ply` fallback when Vulkan compute is unavailable. |

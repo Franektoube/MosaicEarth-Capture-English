@@ -1,5 +1,13 @@
 # Release Notes
 
+## v0.4.2 — 29 November 2026
+
+- **Universal external GNSS RTK support across 5 transports**: connect virtually any RTK/GNSS receiver over **Bluetooth Classic SPP**, **Bluetooth LE GATT** (Nordic UART, u-blox SPS, Microchip Transparent UART, HM-10), **USB-C OTG Serial** (CDC-ACM, CP210x, FTDI, CH340), **Wi-Fi / LAN TCP**, or **Android Mock Location** (streaming standard NMEA `GGA`+`GST` or Emlid/RTKLIB `LLH`).
+- **Built-in NTRIP v1/v2 client**: discover mountpoints live from any NTRIP Sourcetable (sorted by distance), stream periodic VRS `$GPGGA` updates, connect with optional TLS, and inject bidirectional RTCM3 corrections straight into USB-C, BLE, Bluetooth SPP or TCP receivers.
+- **3D IMU Lever Arm compensation & offline calibration**: brand-neutral presets plus user-saved custom Lever Arm profiles with editable latency compensation, honest vertical datum tagging (`EPSG:4979` ellipsoidal vs `UNKNOWN_MSL`), and an offline OpenSfM self-calibration script (`tools/calibrate_lever_arm.py`).
+- **Photogrammetry Camera2 controls & RTK auto-shutter**: rear physical lens selector, Electronic Image Stabilization disabled for rigid intrinsics, AF Lock toggle, and 3D distance-triggered RTK shooting mode (`RTK_DISTANCE`).
+- **End-to-end EXIF + XMP RTK metadata & Cloud `geo.txt` staging**: embeds high-precision DMS EXIF GPS + XMP (`Camera:GPSXYAccuracy/ZAccuracy`, `drone-dji:Rtk*`, `mosaicearth:*`), records `.rtktrack.csv` tracks for video extraction, exports OpenDroneMap `geo.txt` + `session_raw.csv` ZIP archives, and automatically stages `geo.txt` + `EPSG:4979` into MosaicEarth Cloud (`NodeODX`).
+
 ## v0.4.1 — 11 November 2026
 
 - **Dedicated full-screen guided burst camera**: non-blocking shutter capture (`CAPTURE_MODE_MINIMIZE_LATENCY`) with real-time `ImageAnalysis` overlap estimation (`OverlapAnalyzer`) showing live frame-to-frame overlap percentage and movement guidance (`Ideal` / `Move a bit` / `Too fast — step back`) without blocking rapid photo sequences.

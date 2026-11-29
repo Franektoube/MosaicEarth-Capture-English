@@ -9,7 +9,14 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.documentfile.provider.DocumentFile
 import androidx.exifinterface.media.ExifInterface
+import app.mosaicearth.capture.CaptureApp
 import app.mosaicearth.capture.quality.Quality
+import app.mosaicearth.capture.rtk.LeverArmProfile
+import app.mosaicearth.capture.rtk.RtkAltitudeMode
+import app.mosaicearth.capture.rtk.RtkCameraPose
+import app.mosaicearth.capture.rtk.RtkFixQuality
+import app.mosaicearth.capture.rtk.RtkManager
+import app.mosaicearth.capture.rtk.RtkMetadataWriter
 import app.mosaicearth.capture.viewer.copyBoundedTo
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -24,8 +31,16 @@ class CaptureStorage(private val appContext: Context, private val dao: ProjectsD
 
     fun pending(kind: MediaKind): File = File(originals, "${UUID.randomUUID()}.pending.${kind.extension}")
 
+    fun pendingVideoTrack(): File = File(originals, "${UUID.randomUUID()}.pending.rtktrack.csv")
+
     fun file(media: CaptureMedia): File =
         File(if (media.sourceVideoId == null) originals else frames, "${media.id}.${media.kind.extension}")
+
+    fun rtkSidecarFile(media: CaptureMedia): File =
+        File(if (media.sourceVideoId == null) originals else frames, "${media.id}.rtk.json")
+
+    fun videoTrackFile(mediaId: String): File =
+        File(originals, "$mediaId.rtktrack.csv")
 
     fun coverPhotoFile(mediaId: String, isExtractedFrame: Boolean): File =
         File(if (isExtractedFrame) frames else originals, "$mediaId.jpg")
@@ -37,6 +52,10 @@ class CaptureStorage(private val appContext: Context, private val dao: ProjectsD
     suspend fun deleteMediaAndFile(media: CaptureMedia) {
         dao.deleteMedia(media.id)
         runCatching { file(media).delete() }
+        runCatching { rtkSidecarFile(media).delete() }
+        if (media.kind == MediaKind.VIDEO) {
+            runCatching { videoTrackFile(media.id).delete() }
+        }
     }
 
     suspend fun deleteModelAndFiles(model: Model) {
@@ -49,18 +68,60 @@ class CaptureStorage(private val appContext: Context, private val dao: ProjectsD
         val mediaItems = dao.mediaSnapshot(projectId)
         val modelItems = dao.modelsSnapshot(projectId)
         dao.deleteProject(projectId)
-        for (m in mediaItems) runCatching { file(m).delete() }
+        for (m in mediaItems) {
+            runCatching { file(m).delete() }
+            runCatching { rtkSidecarFile(m).delete() }
+            if (m.kind == MediaKind.VIDEO) {
+                runCatching { videoTrackFile(m.id).delete() }
+            }
+        }
         for (md in modelItems) {
             runCatching { file(md).delete() }
             runCatching { previewFile(md).delete() }
         }
     }
 
-    suspend fun commit(projectId: String, source: File, kind: MediaKind, capturedAt: Long, pass: Int): CaptureMedia {
-        val media = describe(source.name.substringBefore('.'), projectId, source, kind, capturedAt, pass)
+    suspend fun commit(
+        projectId: String,
+        source: File,
+        kind: MediaKind,
+        capturedAt: Long,
+        pass: Int,
+        rtkPose: RtkCameraPose? = null,
+        pendingTrackFile: File? = null,
+    ): CaptureMedia {
+        if (kind == MediaKind.PHOTO && rtkPose != null) {
+            RtkMetadataWriter.writeRtkExifAndXmp(source, rtkPose)
+        }
+        var media = describe(source.name.substringBefore('.'), projectId, source, kind, capturedAt, pass)
+        if (kind == MediaKind.PHOTO && rtkPose != null) {
+            media = media.copy(
+                gpsLatitude = rtkPose.cameraLatitude,
+                gpsLongitude = rtkPose.cameraLongitude,
+                gpsAltitude = rtkPose.cameraAltitudeM,
+                gpsHorizontalAccuracy = rtkPose.horzAccuracyM,
+                gpsVerticalAccuracy = rtkPose.vertAccuracyM,
+                rtkFixQuality = rtkPose.fixQuality.nmeaCode,
+            )
+        }
         require(media.bytes > 0) { "El fitxer de captura és buit." }
         val dest = file(media)
         check(source.renameTo(dest)) { "No s’ha pogut desar el fitxer." }
+        if (kind == MediaKind.PHOTO && rtkPose != null) {
+            runCatching { rtkSidecarFile(media).writeText(rtkPose.toJson().toString(), Charsets.UTF_8) }
+        } else if (kind == MediaKind.VIDEO && pendingTrackFile != null) {
+            if (pendingTrackFile.isFile && RtkManager.readVideoTrack(pendingTrackFile).isNotEmpty()) {
+                val trackDest = videoTrackFile(media.id)
+                if (!pendingTrackFile.renameTo(trackDest)) {
+                    runCatching {
+                        pendingTrackFile.copyTo(trackDest, overwrite = true)
+                        pendingTrackFile.delete()
+                    }
+                }
+            } else {
+                runCatching { pendingTrackFile.delete() }
+            }
+        }
         dao.insert(media)
         maybePopulateProjectGpsFromMedia(projectId, listOf(media))
         return media
@@ -139,19 +200,29 @@ class CaptureStorage(private val appContext: Context, private val dao: ProjectsD
         val withGps = imported.filter { it.gpsLatitude != null && it.gpsLongitude != null }
         if (withGps.isEmpty()) return
         val project = dao.projectById(projectId) ?: return
-        if (project.latitude != null && project.longitude != null) return
-        val lats = withGps.mapNotNull { it.gpsLatitude }.sorted()
-        val lons = withGps.mapNotNull { it.gpsLongitude }.sorted()
+        val rtkSamples = withGps.filter { it.rtkFixQuality == RtkFixQuality.RTK_FIX.nmeaCode }
+        val hasCoords = project.latitude != null && project.longitude != null
+        val canUpgradeToRtk = rtkSamples.isNotEmpty() && project.locationMode != "MANUALLY_PLACED" && project.locationMode != "RTK_GNSS"
+        if (hasCoords && !canUpgradeToRtk) return
+        val sourceList = if (rtkSamples.isNotEmpty()) rtkSamples else withGps
+        val lats = sourceList.mapNotNull { it.gpsLatitude }.sorted()
+        val lons = sourceList.mapNotNull { it.gpsLongitude }.sorted()
         if (lats.isEmpty() || lons.isEmpty()) return
         val medLat = lats[lats.size / 2]
         val medLon = lons[lons.size / 2]
+        val mode = if (rtkSamples.isNotEmpty()) "RTK_GNSS" else "EXIF_GPS"
+        val accuracy = if (rtkSamples.isNotEmpty()) {
+            rtkSamples.mapNotNull { it.gpsHorizontalAccuracy }.minOrNull()?.toFloat() ?: 0.02f
+        } else {
+            5.0f
+        }
         dao.details(
             project.id,
             project.description,
-            "EXIF_GPS",
+            mode,
             medLat,
             medLon,
-            5.0f,
+            accuracy,
             System.currentTimeMillis()
         )
     }
@@ -229,11 +300,18 @@ class CaptureStorage(private val appContext: Context, private val dao: ProjectsD
             val ratio = (resolution.toDouble() / maxOf(dispW, dispH)).coerceAtMost(1.0)
             val dstW = (dispW * ratio).toInt().coerceAtLeast(1)
             val dstH = (dispH * ratio).toInt().coerceAtLeast(1)
+            val trackPoints = RtkManager.readVideoTrack(videoTrackFile(video.id))
+            val rtkSettings = (appContext.applicationContext as? CaptureApp)?.rtk?.state?.value?.settings
+            val profile = rtkSettings?.profile ?: LeverArmProfile.PRESETS.first()
+            val altMode = rtkSettings?.altitudeMode ?: RtkAltitudeMode.ELLIPSOIDAL
             for (time in 0 until duration step intervalMs) {
                 currentCoroutineContext().ensureActive()
                 val id = UUID.nameUUIDFromBytes("${video.id}:$time:$resolution".toByteArray()).toString()
                 if (dao.mediaById(id) != null) continue
                 val out = File(frames, "$id.jpg")
+                val framePose = if (trackPoints.isNotEmpty()) {
+                    RtkManager.interpolateVideoTrack(trackPoints, time, profile, altMode)
+                } else null
                 if (!out.isFile) {
                     val bitmap = retriever.getScaledFrameAtTime(
                         time * 1000,
@@ -244,22 +322,37 @@ class CaptureStorage(private val appContext: Context, private val dao: ProjectsD
                     val temp = File.createTempFile("frame-", ".pending", frames)
                     try {
                         check(temp.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 92, it) })
+                        if (framePose != null) {
+                            RtkMetadataWriter.writeRtkExifAndXmp(temp, framePose)
+                        }
                         check(temp.renameTo(out))
                     } finally {
                         bitmap.recycle()
                         temp.delete()
                     }
+                } else if (framePose != null) {
+                    val sidecar = File(frames, "$id.rtk.json")
+                    if (!sidecar.isFile) {
+                        RtkMetadataWriter.writeRtkExifAndXmp(out, framePose)
+                    }
+                }
+                if (framePose != null) {
+                    runCatching { File(frames, "$id.rtk.json").writeText(framePose.toJson().toString(), Charsets.UTF_8) }
                 }
                 generated += describe(id, video.projectId, out, MediaKind.PHOTO, video.capturedAt + time, video.pass)
                     .copy(
                         sourceVideoId = video.id,
                         sourceTimeMs = time,
-                        gpsLatitude = video.gpsLatitude,
-                        gpsLongitude = video.gpsLongitude,
-                        gpsAltitude = video.gpsAltitude
+                        gpsLatitude = framePose?.cameraLatitude ?: video.gpsLatitude,
+                        gpsLongitude = framePose?.cameraLongitude ?: video.gpsLongitude,
+                        gpsAltitude = framePose?.cameraAltitudeM ?: video.gpsAltitude,
+                        gpsHorizontalAccuracy = framePose?.horzAccuracyM,
+                        gpsVerticalAccuracy = framePose?.vertAccuracyM,
+                        rtkFixQuality = framePose?.fixQuality?.nmeaCode,
                     )
             }
             dao.insertFrames(generated)
+            maybePopulateProjectGpsFromMedia(video.projectId, generated)
             return generated.size
         } finally {
             retriever.release()

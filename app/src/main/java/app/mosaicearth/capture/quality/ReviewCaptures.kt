@@ -1,5 +1,7 @@
 package app.mosaicearth.capture.quality
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -12,8 +14,10 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.FilterCenterFocus
+import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.MovieFilter
 import androidx.compose.material.icons.filled.MyLocation
+import androidx.compose.material.icons.filled.SettingsInputAntenna
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.*
@@ -33,6 +37,8 @@ import app.mosaicearth.capture.projects.CaptureMedia
 import app.mosaicearth.capture.projects.CaptureStorage
 import app.mosaicearth.capture.projects.MediaKind
 import app.mosaicearth.capture.projects.Project
+import app.mosaicearth.capture.rtk.OdmDatasetExporter
+import app.mosaicearth.capture.rtk.RtkFixQuality
 import app.mosaicearth.capture.ui.MosaicBadge
 import app.mosaicearth.capture.ui.MosaicCard
 import app.mosaicearth.capture.ui.MosaicColors
@@ -54,6 +60,8 @@ fun ReviewCaptures(
     val photos = remember(captures) { captures.filter { it.kind == MediaKind.PHOTO } }
     val selected = remember(photos) { photos.filter(CaptureMedia::selected) }
     val gpsCount = remember(selected) { selected.count { it.gpsLatitude != null && it.gpsLongitude != null } }
+    val rtkFixCount = remember(selected) { selected.count { it.rtkFixQuality == RtkFixQuality.RTK_FIX.nmeaCode } }
+    val hasAnyRtk = remember(photos) { photos.any { it.rtkFixQuality != null } }
     val lowSharpCount = remember(selected) { selected.count { (it.sharpness ?: 0.0) < Quality.LOW_SHARPNESS } }
     val duplicates = remember(photos) {
         photos.zipWithNext().mapNotNull { (previous, current) ->
@@ -64,6 +72,21 @@ fun ReviewCaptures(
     }
     val dupSelectedCount = remember(selected, duplicates) { selected.count { it.id in duplicates } }
     var selectedVideo by rememberSaveable { mutableStateOf<String?>(null) }
+
+    val exportOdmLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri ->
+        if (uri != null) {
+            val exportList = selected.toList()
+            state.run(app) {
+                state.transferBanner.value = "Exportant dataset ODM (fotos + geo.txt + CSV)…"
+                val count = checkNotNull(app.contentResolver.openOutputStream(uri)).use { out ->
+                    OdmDatasetExporter.exportProjectOdmZip(app, project, exportList, out)
+                }
+                state.message.value = "Dataset ODM exportat ($count fotos + geo.txt + session_raw.csv)."
+            }
+        }
+    }
 
     LazyColumn(
         contentPadding = PaddingValues(vertical = 12.dp),
@@ -82,9 +105,9 @@ fun ReviewCaptures(
                         modifier = Modifier.weight(1f)
                     )
                     MosaicMetricPill(
-                        label = "Amb GPS EXIF",
-                        value = "$gpsCount",
-                        accent = if (gpsCount > 0) MosaicColors.Emerald else MosaicColors.TextSecondary,
+                        label = if (rtkFixCount > 0) "RTK FIX / GPS" else "Amb GPS EXIF",
+                        value = if (rtkFixCount > 0) "$rtkFixCount / $gpsCount" else "$gpsCount",
+                        accent = if (rtkFixCount > 0 || gpsCount > 0) MosaicColors.Emerald else MosaicColors.TextSecondary,
                         modifier = Modifier.weight(1f)
                     )
                     MosaicMetricPill(
@@ -157,6 +180,44 @@ fun ReviewCaptures(
                             Spacer(Modifier.width(5.dp))
                             Text("Exclou duplicades")
                         }
+                        if (hasAnyRtk) {
+                            OutlinedButton(
+                                enabled = !busy,
+                                onClick = {
+                                    state.run(app, show = false) {
+                                        val dao = app.database.projects()
+                                        var removed = 0
+                                        for (p in photos) {
+                                            val isFix = p.rtkFixQuality == RtkFixQuality.RTK_FIX.nmeaCode
+                                            if (p.selected && !isFix) {
+                                                dao.select(p.id, false)
+                                                removed++
+                                            }
+                                        }
+                                        state.message.value = if (removed > 0) "$removed captures sense RTK FIX excloses." else "Totes les actives tenen RTK FIX."
+                                    }
+                                },
+                                contentPadding = PaddingValues(horizontal = 11.dp, vertical = 6.dp)
+                            ) {
+                                Icon(Icons.Default.SettingsInputAntenna, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text("Només RTK FIX")
+                            }
+                        }
+                        if (selected.isNotEmpty()) {
+                            OutlinedButton(
+                                enabled = !busy,
+                                onClick = {
+                                    val safeTitle = project.title.replace(Regex("[^A-Za-z0-9._ -]"), "_").trim().ifBlank { "captura" }
+                                    exportOdmLauncher.launch("${safeTitle}_ODM_RTK.zip")
+                                },
+                                contentPadding = PaddingValues(horizontal = 11.dp, vertical = 6.dp)
+                            ) {
+                                Icon(Icons.Default.FolderZip, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text("Exporta ODM (geo.txt)")
+                            }
+                        }
                     }
                 }
 
@@ -223,10 +284,26 @@ fun ReviewCaptures(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                if (capture.gpsLatitude != null && capture.gpsLongitude != null) {
-                                    val altStr = capture.gpsAltitude?.let { String.format(Locale.US, " %.0fm", it) }.orEmpty()
+                                if (capture.rtkFixQuality != null) {
+                                    val q = RtkFixQuality.fromNmeaCode(capture.rtkFixQuality)
+                                    val isFix = q == RtkFixQuality.RTK_FIX
+                                    val accStr = capture.gpsHorizontalAccuracy?.let { hAcc ->
+                                        val cm = hAcc * 100.0
+                                        if (cm < 10.0) String.format(Locale.US, " ±%.1fcm", cm)
+                                        else if (hAcc < 1.0) String.format(Locale.US, " ±%.0fcm", cm)
+                                        else String.format(Locale.US, " ±%.1fm", hAcc)
+                                    }.orEmpty()
                                     MosaicBadge(
-                                        text = String.format(Locale.US, "%.4f, %.4f%s", capture.gpsLatitude, capture.gpsLongitude, altStr),
+                                        text = "${q.shortLabel}$accStr",
+                                        color = if (isFix) MosaicColors.Emerald else MosaicColors.Amber,
+                                        containerColor = if (isFix) MosaicColors.EmeraldContainer else MosaicColors.AmberContainer,
+                                        icon = Icons.Default.SettingsInputAntenna
+                                    )
+                                }
+                                if (capture.gpsLatitude != null && capture.gpsLongitude != null) {
+                                    val altStr = capture.gpsAltitude?.let { String.format(Locale.US, " %.1fm", it) }.orEmpty()
+                                    MosaicBadge(
+                                        text = String.format(Locale.US, "%.5f, %.5f%s", capture.gpsLatitude, capture.gpsLongitude, altStr),
                                         color = MosaicColors.Emerald,
                                         containerColor = MosaicColors.EmeraldContainer,
                                         icon = Icons.Default.MyLocation
