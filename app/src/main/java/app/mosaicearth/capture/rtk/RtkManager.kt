@@ -197,14 +197,14 @@ class RtkManager(private val appContext: Context) {
                 connectionState = RtkConnectionState.CONNECTING,
                 statusMessage = when (cfg.transportMode) {
                     RtkTransportMode.BLUETOOTH_SPP ->
-                        "Connectant per Bluetooth a ${cfg.bluetoothName.ifBlank { cfg.bluetoothAddress }.ifBlank { "receptor aparellat" }}…"
+                        "Connecting via Bluetooth to ${cfg.bluetoothName.ifBlank { cfg.bluetoothAddress }.ifBlank { "paired receiver" }}…"
                     RtkTransportMode.BLUETOOTH_BLE ->
-                        "Connectant BLE a ${cfg.bleName.ifBlank { cfg.bleAddress }.ifBlank { "receptor BLE" }}…"
-                    RtkTransportMode.USB_SERIAL -> "Connectant per USB-C OTG…"
+                        "Connecting BLE to ${cfg.bleName.ifBlank { cfg.bleAddress }.ifBlank { "BLE receiver" }}…"
+                    RtkTransportMode.USB_SERIAL -> "Connecting via USB-C OTG…"
                     RtkTransportMode.TCP_LAN ->
-                        if (cfg.tcpHost.isBlank()) "Introdueix IP o host TCP" else "Connectant a ${cfg.tcpHost}:${cfg.tcpPort}…"
-                    RtkTransportMode.MOCK_LOCATION -> "Escoltant Mock Location / GPS extern…"
-                    RtkTransportMode.OFF -> "Desactivat"
+                        if (cfg.tcpHost.isBlank()) "Enter a TCP IP or host" else "Connecting to ${cfg.tcpHost}:${cfg.tcpPort}…"
+                    RtkTransportMode.MOCK_LOCATION -> "Listening to Mock Location / external GPS…"
+                    RtkTransportMode.OFF -> "Off"
                 },
             )
         }
@@ -225,11 +225,11 @@ class RtkManager(private val appContext: Context) {
                 } catch (e: Exception) {
                     activeRtcmWriter = null
                     stopNtrip()
-                    val msg = e.message?.take(100)?.ifBlank { "Error de connexió" } ?: "Error de connexió"
+                    val msg = e.message?.take(100)?.ifBlank { "Connection error" } ?: "Connection error"
                     _state.update {
                         it.copy(
                             connectionState = RtkConnectionState.ERROR,
-                            statusMessage = "$msg · Reintentant…",
+                            statusMessage = "$msg · Retrying…",
                             updateRateHz = 0.0,
                         )
                     }
@@ -239,7 +239,7 @@ class RtkManager(private val appContext: Context) {
                 _state.update {
                     it.copy(
                         connectionState = RtkConnectionState.CONNECTING,
-                        statusMessage = "Reconnectant al receptor GNSS…",
+                        statusMessage = "Reconnecting to the GNSS receiver…",
                     )
                 }
             }
@@ -257,13 +257,13 @@ class RtkManager(private val appContext: Context) {
         _state.update {
             it.copy(
                 connectionState = RtkConnectionState.DISCONNECTED,
-                statusMessage = "Desconnectat",
+                statusMessage = "Disconnected",
                 latestFix = null,
                 updateRateHz = 0.0,
                 packetsReceived = 0L,
                 hasRecentGst = false,
                 ntripState = NtripConnectionState.OFF,
-                ntripStatus = "Desactivat",
+                ntripStatus = "Off",
                 ntripBytesReceived = 0L,
             )
         }
@@ -272,13 +272,13 @@ class RtkManager(private val appContext: Context) {
     @SuppressLint("MissingPermission")
     private fun runBluetoothSession(cfg: RtkSettings) {
         if (!hasBluetoothPermission()) {
-            throw IllegalStateException("Cal permís de Bluetooth per connectar el receptor GNSS.")
+            throw IllegalStateException("Bluetooth permission is required to connect the GNSS receiver.")
         }
-        val adapter = bluetoothAdapter() ?: throw IllegalStateException("Aquest dispositiu no té Bluetooth.")
-        if (!adapter.isEnabled) throw IllegalStateException("Activa el Bluetooth del mòbil.")
+        val adapter = bluetoothAdapter() ?: throw IllegalStateException("This device does not have Bluetooth.")
+        if (!adapter.isEnabled) throw IllegalStateException("Turn on the phone's Bluetooth.")
 
         val device: BluetoothDevice = resolveBluetoothDevice(adapter, cfg)
-            ?: throw IllegalStateException("Cap receptor Bluetooth seleccionat o aparellat.")
+            ?: throw IllegalStateException("No Bluetooth receiver selected or paired.")
 
         runCatching { adapter.cancelDiscovery() }
         val socket = openRfcommSocket(device)
@@ -363,7 +363,7 @@ class RtkManager(private val appContext: Context) {
 
     private fun runTcpSession(cfg: RtkSettings) {
         val host = cfg.tcpHost.trim().takeIf { it.isNotEmpty() }
-            ?: throw IllegalStateException("Introdueix la IP o host del receptor TCP.")
+            ?: throw IllegalStateException("Enter the IP or host of the TCP receiver.")
         val port = cfg.tcpPort.coerceIn(1, 65535)
         val writeLock = Any()
         try {
@@ -432,7 +432,7 @@ class RtkManager(private val appContext: Context) {
             _state.update {
                 it.copy(
                     ntripState = NtripConnectionState.OFF,
-                    ntripStatus = if (cfg.ntrip.enabled) "Completa servidor i mountpoint NTRIP" else "Desactivat",
+                    ntripStatus = if (cfg.ntrip.enabled) "Complete the NTRIP server and mountpoint" else "Off",
                     ntripBytesReceived = 0L,
                 )
             }

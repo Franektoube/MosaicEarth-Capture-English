@@ -7,83 +7,83 @@ import kotlinx.coroutines.flow.Flow
 
 enum class Scene(val label: String, val steps: List<String>) {
     DRONE_AERIAL(
-        "Mapeig aeri / Dron (SD)",
+        "Aerial Mapping / Drone (SD)",
         listOf(
-            "Importa les fotos des de la targeta SD o carpeta DCIM del dron amb un solapament del 70–80%.",
-            "Revisa la nitidesa i verifica que les metadades GPS EXIF s’han detectat automàticament.",
-            "Genera núvol de punts, malla 3D, ortofoto GeoTIFF i MDS localment (0 €) o al núvol."
+            "Import the photos from the drone's SD card or DCIM folder with 70–80% overlap.",
+            "Review sharpness and verify that the GPS EXIF metadata was detected automatically.",
+            "Generate point cloud, 3D mesh, GeoTIFF orthophoto and DSM locally (0 €) or in the cloud."
         )
     ),
     TERRAIN(
-        "Terreny / Topografia",
+        "Terrain / Topography",
         listOf(
-            "Recorre la parcel·la o talús amb preses solapades mantenint l’horitzó o vista elevada.",
-            "Afegeix una segona passada creuada o obliqua per reforçar la geometria i l’elevació.",
-            "Processa en mode aeri/terreny per obtenir MDS i ortofoto georeferenciats."
+            "Walk the plot or slope with overlapping shots keeping the horizon level or an elevated view.",
+            "Add a second crossing or oblique pass to strengthen the geometry and elevation.",
+            "Process in aerial/terrain mode to obtain a georeferenced DSM and orthophoto."
         )
     ),
     OBJECT(
-        "Objecte petit",
+        "Small object",
         listOf(
-            "Enquadra l’objecte sencer i fes una volta completa.",
-            "Repeteix la volta des d’una altra alçada.",
-            "Fes passades curtes pels detalls i les zones ocultes."
+            "Frame the entire object and make a full orbit.",
+            "Repeat the orbit from another height.",
+            "Make short passes for details and hidden areas."
         )
     ),
     SCULPTURE(
-        "Escultura",
+        "Sculpture",
         listOf(
-            "Fes una volta mantenint la base dins el quadre.",
-            "Canvia d’alçada i inclou la part posterior.",
-            "Afegeix preses obliqües de les cavitats i els volums."
+            "Make an orbit keeping the base in frame.",
+            "Change height and include the back part.",
+            "Add oblique shots of the cavities and volumes."
         )
     ),
     MONUMENT(
         "Monument",
         listOf(
-            "Cobreix cada costat accessible amb preses solapades.",
-            "Combina vistes generals, obliqües i de detall.",
-            "Revisa les parts altes, la base i les zones tapades."
+            "Cover every accessible side with overlapping shots.",
+            "Combine general, oblique and detail views.",
+            "Review the high parts, the base and covered areas."
         )
     ),
     FACADE(
-        "Façana",
+        "Facade",
         listOf(
-            "Mou-te lateralment amb solapament entre preses.",
-            "Fes una passada obliqua en cada sentit.",
-            "Alterna la distància i cobreix les parts altes i baixes."
+            "Move sideways with overlap between shots.",
+            "Make an oblique pass in each direction.",
+            "Alternate distance and cover the high and low parts."
         )
     ),
     BUILDING(
-        "Edifici",
+        "Building",
         listOf(
-            "Cobreix les cares accessibles i travessa les cantonades.",
-            "Repeteix des d’una distància diferent.",
-            "Revisa el coronament i la connexió amb el terra."
+            "Cover the accessible faces and go around the corners.",
+            "Repeat from a different distance.",
+            "Review the roofline and the connection with the ground."
         )
     ),
     STREET(
-        "Carrer",
+        "Street",
         listOf(
-            "Fes una passada lenta amb vistes laterals solapades.",
-            "Torna en sentit contrari i cobreix l’altre costat.",
-            "Repeteix zones amb vehicles, persones, vidre o oclusions."
+            "Make a slow pass with overlapping side views.",
+            "Return in the opposite direction and cover the other side.",
+            "Repeat areas with vehicles, people, glass or occlusions."
         )
     ),
     OUTDOOR(
-        "Espai exterior",
+        "Outdoor space",
         listOf(
-            "Divideix l’espai en trams amb punts comuns.",
-            "Fes passades creuades mantenint punts de referència.",
-            "Revisa les zones amb poca textura o llum variable."
+            "Divide the space into segments with common points.",
+            "Make crossing passes keeping reference points.",
+            "Review areas with low texture or variable light."
         )
     ),
     FREE(
-        "Escena lliure",
+        "Free scene",
         listOf(
-            "Comença per les vistes generals solapades.",
-            "Canvia de perspectiva mantenint zones comunes.",
-            "Afegeix vistes complementàries dels buits."
+            "Start with overlapping general views.",
+            "Change perspective keeping common areas.",
+            "Add complementary views of the gaps."
         )
     );
 
@@ -172,10 +172,10 @@ data class Model(
 ) {
     val roleBadge: String
         get() = when (role) {
-            "pointcloud" -> "NÚVOL DE PUNTS"
-            "mesh" -> "MALLA 3D TEXTURITZADA"
-            "orthophoto" -> "ORTOFOTO GEOTIFF"
-            "dsm" -> "MDS ELEVACIÓ GEOTIFF"
+            "pointcloud" -> "POINT CLOUD"
+            "mesh" -> "TEXTURED 3D MESH"
+            "orthophoto" -> "GEOTIFF ORTHOPHOTO"
+            "dsm" -> "GEOTIFF DSM ELEVATION"
             else -> "3D GAUSSIAN SPLAT"
         }
 }

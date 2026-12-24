@@ -79,11 +79,11 @@ fun ReviewCaptures(
         if (uri != null) {
             val exportList = selected.toList()
             state.run(app) {
-                state.transferBanner.value = "Exportant dataset ODM (fotos + geo.txt + CSV)…"
+                state.transferBanner.value = "Exporting ODM dataset (photos + geo.txt + CSV)…"
                 val count = checkNotNull(app.contentResolver.openOutputStream(uri)).use { out ->
                     OdmDatasetExporter.exportProjectOdmZip(app, project, exportList, out)
                 }
-                state.message.value = "Dataset ODM exportat ($count fotos + geo.txt + session_raw.csv)."
+                state.message.value = "ODM dataset exported ($count photos + geo.txt + session_raw.csv)."
             }
         }
     }
@@ -99,19 +99,19 @@ fun ReviewCaptures(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     MosaicMetricPill(
-                        label = "Seleccionades",
+                        label = "Selected",
                         value = "${selected.size}/${photos.size}",
                         accent = if (selected.size >= 3) MosaicColors.Lime else MosaicColors.Amber,
                         modifier = Modifier.weight(1f)
                     )
                     MosaicMetricPill(
-                        label = if (rtkFixCount > 0) "RTK FIX / GPS" else "Amb GPS EXIF",
+                        label = if (rtkFixCount > 0) "RTK FIX / GPS" else "With GPS EXIF",
                         value = if (rtkFixCount > 0) "$rtkFixCount / $gpsCount" else "$gpsCount",
                         accent = if (rtkFixCount > 0 || gpsCount > 0) MosaicColors.Emerald else MosaicColors.TextSecondary,
                         modifier = Modifier.weight(1f)
                     )
                     MosaicMetricPill(
-                        label = "Borroses / Dup.",
+                        label = "Blurry / Dups.",
                         value = "$lowSharpCount / $dupSelectedCount",
                         accent = if (lowSharpCount + dupSelectedCount == 0) MosaicColors.Lime else MosaicColors.Amber,
                         modifier = Modifier.weight(1f)
@@ -136,7 +136,7 @@ fun ReviewCaptures(
                         ) {
                             Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(15.dp))
                             Spacer(Modifier.width(5.dp))
-                            Text("Selecciona totes")
+                            Text("Select all")
                         }
                         OutlinedButton(
                             enabled = !busy,
@@ -150,14 +150,14 @@ fun ReviewCaptures(
                                             removed++
                                         }
                                     }
-                                    state.message.value = if (removed > 0) "$removed fotos borroses excloses." else "Cap foto borrosa seleccionada."
+                                    state.message.value = if (removed > 0) "$removed blurry photos excluded." else "No blurry photos selected."
                                 }
                             },
                             contentPadding = PaddingValues(horizontal = 11.dp, vertical = 6.dp)
                         ) {
                             Icon(Icons.Default.FilterCenterFocus, contentDescription = null, modifier = Modifier.size(15.dp))
                             Spacer(Modifier.width(5.dp))
-                            Text("Exclou borroses")
+                            Text("Exclude blurry")
                         }
                         OutlinedButton(
                             enabled = !busy,
@@ -171,14 +171,14 @@ fun ReviewCaptures(
                                             removed++
                                         }
                                     }
-                                    state.message.value = if (removed > 0) "$removed preses duplicades excloses." else "Cap presa duplicada activa."
+                                    state.message.value = if (removed > 0) "$removed duplicate shots excluded." else "No active duplicate shots."
                                 }
                             },
                             contentPadding = PaddingValues(horizontal = 11.dp, vertical = 6.dp)
                         ) {
                             Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
                             Spacer(Modifier.width(5.dp))
-                            Text("Exclou duplicades")
+                            Text("Exclude duplicates")
                         }
                         if (hasAnyRtk) {
                             OutlinedButton(
@@ -194,28 +194,28 @@ fun ReviewCaptures(
                                                 removed++
                                             }
                                         }
-                                        state.message.value = if (removed > 0) "$removed captures sense RTK FIX excloses." else "Totes les actives tenen RTK FIX."
+                                        state.message.value = if (removed > 0) "$removed captures without RTK FIX excluded." else "All active captures have RTK FIX."
                                     }
                                 },
                                 contentPadding = PaddingValues(horizontal = 11.dp, vertical = 6.dp)
                             ) {
                                 Icon(Icons.Default.SettingsInputAntenna, contentDescription = null, modifier = Modifier.size(15.dp))
                                 Spacer(Modifier.width(5.dp))
-                                Text("Només RTK FIX")
+                                Text("RTK FIX only")
                             }
                         }
                         if (selected.isNotEmpty()) {
                             OutlinedButton(
                                 enabled = !busy,
                                 onClick = {
-                                    val safeTitle = project.title.replace(Regex("[^A-Za-z0-9._ -]"), "_").trim().ifBlank { "captura" }
+                                    val safeTitle = project.title.replace(Regex("[^A-Za-z0-9._ -]"), "_").trim().ifBlank { "capture" }
                                     exportOdmLauncher.launch("${safeTitle}_ODM_RTK.zip")
                                 },
                                 contentPadding = PaddingValues(horizontal = 11.dp, vertical = 6.dp)
                             ) {
                                 Icon(Icons.Default.FolderZip, contentDescription = null, modifier = Modifier.size(15.dp))
                                 Spacer(Modifier.width(5.dp))
-                                Text("Exporta ODM (geo.txt)")
+                                Text("Export ODM (geo.txt)")
                             }
                         }
                     }
@@ -224,14 +224,14 @@ fun ReviewCaptures(
                 if (captures.isEmpty()) {
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        "Encara no hi ha cap captura en aquest projecte. Fes fotos/vídeo a «Captura» o importa una carpeta SD de dron.",
+                        "There are no captures in this project yet. Take photos/video in 'Capture' or import a drone SD folder.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MosaicColors.TextSecondary
                     )
                 } else if (selected.size < 3) {
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        "Selecciona com a mínim 3 fotografies solapades (o extreu fotogrames d’un vídeo) per reconstruir en 3D.",
+                        "Select at least 3 overlapping photos (or extract frames from a video) to reconstruct in 3D.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MosaicColors.Amber
                     )
@@ -264,7 +264,7 @@ fun ReviewCaptures(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = if (capture.sourceVideoId == null) "Fotografia" else "Fotograma vídeo",
+                                    text = if (capture.sourceVideoId == null) "Photo" else "Video frame",
                                     style = MaterialTheme.typography.titleSmall,
                                     color = MosaicColors.TextPrimary
                                 )
@@ -312,14 +312,14 @@ fun ReviewCaptures(
                                 val sharp = capture.sharpness ?: 0.0
                                 if (sharp < Quality.LOW_SHARPNESS) {
                                     MosaicBadge(
-                                        text = "Borrosa",
+                                        text = "Blurry",
                                         color = MosaicColors.Amber,
                                         containerColor = MosaicColors.AmberContainer,
                                         icon = Icons.Default.WarningAmber
                                     )
                                 } else {
                                     MosaicBadge(
-                                        text = "Nítida (${sharp.toInt()})",
+                                        text = "Sharp (${sharp.toInt()})",
                                         color = MosaicColors.Lime,
                                         containerColor = MosaicColors.LimeContainer
                                     )
@@ -352,7 +352,7 @@ fun ReviewCaptures(
                             ) {
                                 Icon(
                                     Icons.Default.DeleteOutline,
-                                    contentDescription = "Elimina captura",
+                                    contentDescription = "Delete capture",
                                     tint = MosaicColors.TextMuted,
                                     modifier = Modifier.size(18.dp)
                                 )
@@ -375,7 +375,7 @@ fun ReviewCaptures(
                             Icon(Icons.Default.Videocam, contentDescription = null, tint = MosaicColors.Sky)
                         }
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Text("Vídeo capturat / importat", style = MaterialTheme.typography.titleSmall)
+                            Text("Captured / imported video", style = MaterialTheme.typography.titleSmall)
                             val secs = (capture.durationMs ?: 0L) / 1000L
                             val mib = String.format(Locale.US, "%.1f MB", capture.bytes / (1024.0 * 1024.0))
                             Text(
@@ -392,7 +392,7 @@ fun ReviewCaptures(
                         ) {
                             Icon(Icons.Default.MovieFilter, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(5.dp))
-                            Text("Extreu", fontWeight = FontWeight.Bold)
+                            Text("Extract", fontWeight = FontWeight.Bold)
                         }
                         IconButton(
                             enabled = !busy,
@@ -405,7 +405,7 @@ fun ReviewCaptures(
                         ) {
                             Icon(
                                 Icons.Default.DeleteOutline,
-                                contentDescription = "Elimina vídeo",
+                                contentDescription = "Delete video",
                                 tint = MosaicColors.TextMuted,
                                 modifier = Modifier.size(18.dp)
                             )
@@ -420,9 +420,9 @@ fun ReviewCaptures(
         ExtractionDialog(dismiss = { selectedVideo = null }) { intervalMs, resolution ->
             selectedVideo = null
             state.run(app) {
-                state.transferBanner.value = "Extraient fotogrames nítids del vídeo…"
+                state.transferBanner.value = "Extracting sharp frames from the video…"
                 val count = app.storage.extract(video, intervalMs, resolution)
-                state.message.value = "$count fotogrames extrets i seleccionats per al processament."
+                state.message.value = "$count frames extracted and selected for processing."
             }
         }
     }
@@ -439,7 +439,7 @@ internal fun Thumbnail(file: File, modifier: Modifier) {
     if (image != null) {
         Image(
             bitmap = checkNotNull(image),
-            contentDescription = "Previsualització de la captura",
+            contentDescription = "Capture preview",
             modifier = modifier,
             contentScale = ContentScale.Crop
         )
@@ -463,11 +463,11 @@ private fun ExtractionDialog(dismiss: () -> Unit, extract: (Long, Int) -> Unit) 
     )
     AlertDialog(
         onDismissRequest = dismiss,
-        title = { Text("Extreu fotogrames per a 3D / 3DGS") },
+        title = { Text("Extract frames for 3D / 3DGS") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    "Tria cada quant de temps extreure fotogrames (0.5 s–1.0 s recomanat per a òrbites ràpides o dron):",
+                    "Choose how often to extract frames (0.5 s–1.0 s recommended for fast orbits or drone):",
                     style = MaterialTheme.typography.bodySmall,
                     color = MosaicColors.TextSecondary
                 )
@@ -480,7 +480,7 @@ private fun ExtractionDialog(dismiss: () -> Unit, extract: (Long, Int) -> Unit) 
                         )
                     }
                 }
-                Text("Resolució màxima del fotograma:", style = MaterialTheme.typography.labelLarge)
+                Text("Maximum frame resolution:", style = MaterialTheme.typography.labelLarge)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(960, 1280, 1600, 1920).forEach { px ->
                         FilterChip(
@@ -494,9 +494,9 @@ private fun ExtractionDialog(dismiss: () -> Unit, extract: (Long, Int) -> Unit) 
         },
         confirmButton = {
             Button(onClick = { extract(intervalMs, resolution) }) {
-                Text("Extreu fotogrames", fontWeight = FontWeight.Bold)
+                Text("Extract frames", fontWeight = FontWeight.Bold)
             }
         },
-        dismissButton = { TextButton(onClick = dismiss) { Text("Cancel·la") } }
+        dismissButton = { TextButton(onClick = dismiss) { Text("Cancel") } }
     )
 }
